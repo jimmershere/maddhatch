@@ -473,6 +473,9 @@ app.post('/api/admin/product', (req, res) => {
   const b = req.body || {};
   const slug = String(b.slug || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
   if (!slug || !b.name) return res.status(400).json({ ok: false, message: 'slug and name are required' });
+  // Refused before any image is written: publishing sets active=1, so without
+  // this a routine catalog sync would quietly put a pulled design back on sale.
+  if (store.isRetired(slug)) return res.status(409).json({ ok: false, message: `${slug} is retired (RETIRED_SLUGS in db.js)` });
   const category = ALLOWED_CATEGORIES.has(b.category) ? b.category : 'nickel-tee';
 
   let image_url = b.image_url || '';
