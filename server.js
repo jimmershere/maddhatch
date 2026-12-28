@@ -44,8 +44,16 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), (req,
 app.use(express.json({ limit: '14mb' })); // base64 design images arrive via the publisher
 app.use(express.urlencoded({ extended: false }));
 
-// Retired pages → consolidated storefront (old links keep working)
-app.get(['/merch.html', '/merch', '/tees.html', '/tees'], (req, res) => res.redirect(301, '/nickel-ts.html'));
+/* One merch page. /merch.html is canonical; the two pages it replaced keep working.
+ *
+ * /nickel-ts.html SERVES the page rather than redirecting to it, on purpose: until
+ * this change /merch.html was itself a 301 *to* /nickel-ts.html, and browsers cache
+ * a 301 with no expiry. Redirecting the other way now would bounce anyone holding
+ * that cached hop between the two URLs forever. Serving the same document from both
+ * (with rel=canonical in the page) cannot loop. */
+const MERCH_PAGE = path.join(__dirname, 'public', 'merch.html');
+app.get(['/nickel-ts.html', '/nickel-ts'], (req, res) => res.sendFile(MERCH_PAGE));
+app.get(['/drop.html', '/drop', '/tees.html', '/tees'], (req, res) => res.redirect(301, '/merch.html'));
 
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 const UPLOAD_DIR = path.join(__dirname, 'public', 'assets', 'uploads');
@@ -54,11 +62,66 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 /* ---------------- helpers ---------------- */
 const N8N_ORDER_WEBHOOK = process.env.N8N_ORDER_WEBHOOK || '';
 
+/* ---- merch presentation ----------------------------------------------------
+   Everything a card or product page needs to sell a printed thing is derived
+   here, once, so every page renders merch from the same data the same way. */
+
+// Category -> what the thing is. Anything not listed is not merch (jams, eggs…).
+const KIND = { 'nickel-tee': 'tee', 'madd-tee': 'tee', 'tie-dye': 'tee', mug: 'mug', sticker: 'sticker', bottle: 'bottle' };
+const LINES = { madd: 'Madd Hatchery Originals', nickel: "Nickel T's" };
+const SIZE_ORDER = ['XS', 'S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', 'One Size'];
+
+// "barn-owl-bandit-tee" and "barn-owl-bandit-sticker" are one design on two products.
+const designOf = (slug) => String(slug).replace(/-(tee|sticker|bottle|mug)$/, '');
+
+// Flat print art, when the repo carries it: public/assets/img/<dir>/<design>.webp.
+const ART_DIRS = ['designs', 'drop-2026'];
+const artCache = new Map();
+function artFor(design) {
+  if (!artCache.has(design)) {
+    const dir = ART_DIRS.find((d) => fs.existsSync(path.join(__dirname, 'public', 'assets', 'img', d, `${design}.webp`)));
+    artCache.set(design, dir ? `/assets/img/${dir}/${design}.webp` : '');
+  }
+  return artCache.get(design);
+}
+
+// Brand line. Tees carry it in their category; a sticker or bottle belongs to
+// whichever line its design's tee is in, and house-logo goods are the house line.
+function lineOf(p, categoryBySlug) {
+  if (!KIND[p.category]) return '';
+  if (p.category === 'nickel-tee') return 'nickel';
+  if (KIND[p.category] === 'tee') return 'madd';
+  return categoryBySlug.get(`${designOf(p.slug)}-tee`) === 'nickel-tee' ? 'nickel' : 'madd';
+}
+
+/* The views of one colour, hero first.
+   image_url is the hero — the side a card leads with and the picture a basket
+   line carries. front_image_url / back_image_url name the sides. Rows published
+   before back_image_url existed name only one side; there, a separate front
+   means the hero is the back. */
+function colourViews(v) {
+  const hero = v.image_url || ''; const front = v.front_image_url || ''; const back = v.back_image_url || '';
+  const views = [];
+  if (back) views.push({ key: 'back', label: 'Back', url: back });
+  if (front) views.push({ key: 'front', label: 'Front', url: front });
+  if (hero && !views.some((x) => x.url === hero)) {
+    const key = front && !back ? 'back' : (back && !front ? 'front' : 'main');
+    views.push({ key, label: { back: 'Back', front: 'Front', main: 'Product' }[key], url: hero });
+  }
+  return views.sort((a, b) => (b.url === hero) - (a.url === hero));
+}
+
 // Product enriched with variants (color/size → Printify variant ids + per-color photos).
-function publicProduct(p) {
+function publicProduct(p, categoryBySlug) {
+  const kind = KIND[p.category] || '';
+  const line = lineOf(p, categoryBySlug || new Map());
   const base = {
     id: p.id, slug: p.slug, name: p.name, category: p.category, description: p.description,
     fulfillment_type: p.fulfillment_type, quantity_available: p.quantity_available,
+    kind, line, line_label: LINES[line] || '',
+    // Same set the checkout uses to zero the shipping rate, so the claim cannot drift from the charge.
+    free_shipping: APPAREL.has(p.category),
+    art_url: kind ? artFor(designOf(p.slug)) : '',
   };
   const variants = store.listVariants(p.id);
   if (!variants.length) {
@@ -66,14 +129,31 @@ function publicProduct(p) {
       image_url: p.image_url, in_stock: p.quantity_available > 0 };
   }
   const colors = []; const seen = new Set();
-  for (const v of variants) if (v.color && !seen.has(v.color)) { seen.add(v.color); colors.push({ name: v.color, hex: v.color_hex, image_url: v.image_url, front_image_url: v.front_image_url || '' }); }
-  const sizes = [...new Set(variants.map((v) => v.size).filter(Boolean))];
+  for (const v of variants) {
+    if (!v.color || seen.has(v.color)) continue;
+    seen.add(v.color);
+    colors.push({ name: v.color, hex: v.color_hex, image_url: v.image_url,
+      front_image_url: v.front_image_url || '', back_image_url: v.back_image_url || '', views: colourViews(v) });
+  }
+  // Shirt sizes in wearing order; anything else ('3" × 3"', '18oz') by its number.
+  const rank = (z) => { const i = SIZE_ORDER.indexOf(z); return i >= 0 ? i : SIZE_ORDER.length + (parseFloat(z) || 0); };
+  const sizes = [...new Set(variants.map((v) => v.size).filter(Boolean))].sort((a, b) => rank(a) - rank(b));
   const minP = Math.min(...variants.map((v) => v.price_cents));
+  const heroView = (colors[0] && colors[0].views[0] && colors[0].views[0].key) || 'main';
   return {
-    ...base, has_variants: true, price_cents: minP, price_display: money(minP), price_from: true,
+    ...base, has_variants: true, price_cents: minP, price_display: money(minP),
+    price_from: variants.some((v) => v.price_cents !== minP),
+    hero_view: heroView,
     image_url: (colors[0] && colors[0].image_url) || p.image_url, in_stock: true, colors, sizes,
     variants: variants.map((v) => ({ printify_variant_id: v.printify_variant_id, color: v.color, color_hex: v.color_hex, size: v.size, price_cents: v.price_cents, price_display: money(v.price_cents), image_url: v.image_url })),
   };
+}
+
+// The whole public catalog, each product knowing its brand line.
+function publicCatalog() {
+  const rows = store.listActiveProducts.all();
+  const categoryBySlug = new Map(rows.map((r) => [r.slug, r.category]));
+  return rows.map((r) => publicProduct(r, categoryBySlug));
 }
 
 function normalizeItems(items) {
@@ -247,14 +327,14 @@ function finalizeOrder(session) {
 
 /* ---------------- API ---------------- */
 app.get('/api/products', (req, res) => {
-  res.json({ products: store.listActiveProducts.all().map(publicProduct) });
+  res.json({ products: publicCatalog() });
 });
 
 // Full product (with variants) for the product detail page.
 app.get('/api/product/:slug', (req, res) => {
-  const p = store.listActiveProducts.all().find((x) => x.slug === req.params.slug);
+  const p = publicCatalog().find((x) => x.slug === req.params.slug);
   if (!p) return res.status(404).json({ ok: false, message: 'Not found' });
-  res.json({ ok: true, product: publicProduct(p) });
+  res.json({ ok: true, product: p });
 });
 
 app.post('/api/cart/quote', (req, res) => {
@@ -418,17 +498,25 @@ app.post('/api/admin/product', (req, res) => {
           colorImg[c.name] = `/assets/uploads/${slug}--${cslug}.${ext}`;
         } catch (e) { /* skip bad color image */ }
       }
-      if (c.front_image_base64) {  // front-of-shirt view (chest logo)
+      // Named sides. A product may send either or both; hero_view says which leads.
+      for (const side of ['front', 'back']) {
+        const b64 = c[`${side}_image_base64`];
+        if (!b64) continue;
         try {
-          const data = String(c.front_image_base64).replace(/^data:image\/[a-z+]+;base64,/, '');
-          fs.writeFileSync(path.join(UPLOAD_DIR, `${slug}--${cslug}-front.${ext}`), Buffer.from(data, 'base64'));
-          colorImg[c.name + '__front'] = `/assets/uploads/${slug}--${cslug}-front.${ext}`;
-        } catch (e) { /* skip */ }
+          const data = String(b64).replace(/^data:image\/[a-z+]+;base64,/, '');
+          fs.writeFileSync(path.join(UPLOAD_DIR, `${slug}--${cslug}-${side}.${ext}`), Buffer.from(data, 'base64'));
+          colorImg[`${c.name}__${side}`] = `/assets/uploads/${slug}--${cslug}-${side}.${ext}`;
+        } catch (e) { /* skip a bad side image */ }
       }
       if (c.hex) colorImg[c.name + '__hex'] = c.hex;
     }
   }
-  if (!image_url && Array.isArray(b.colors) && b.colors[0]) image_url = colorImg[b.colors[0].name] || '';
+  // The hero is the side that carries the design. An explicit image_base64 wins
+  // (older publishers send the hero that way); otherwise hero_view picks a side.
+  const heroSide = b.hero_view === 'back' ? 'back' : 'front';
+  const heroOf = (name) => colorImg[name] || colorImg[`${name}__${heroSide}`]
+    || colorImg[`${name}__front`] || colorImg[`${name}__back`] || '';
+  if (!image_url && Array.isArray(b.colors) && b.colors[0]) image_url = heroOf(b.colors[0].name);
 
   const row = store.publishProduct({
     slug, name: b.name, category, description: b.description || '',
@@ -443,13 +531,14 @@ app.post('/api/admin/product', (req, res) => {
       printify_variant_id: v.printify_variant_id, color: v.color || '', size: v.size || '',
       color_hex: colorImg[(v.color || '') + '__hex'] || v.color_hex || '',
       price_cents: v.price_cents != null ? v.price_cents : b.price_cents,
-      image_url: colorImg[v.color] || image_url,
+      image_url: heroOf(v.color || '') || image_url,
       front_image_url: colorImg[(v.color || '') + '__front'] || '',
+      back_image_url: colorImg[(v.color || '') + '__back'] || '',
     }));
     nVariants = store.setVariants(slug, variants, b.printify_product_id);
   }
   console.log(`📦 published: [${category}] ${row.name} (${nVariants ? nVariants + ' variants' : '$' + (row.price_cents / 100).toFixed(2)})`);
-  res.json({ ok: true, product: { ...row, variants: nVariants }, url: `${SITE_URL}/nickel-ts.html#${category}` });
+  res.json({ ok: true, product: { ...row, variants: nVariants }, url: `${SITE_URL}/merch.html#${category}` });
 });
 
 // Retire (hide) a product by slug.

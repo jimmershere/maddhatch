@@ -51,9 +51,10 @@ async function getCatalog(arg) {
     });
 
     if (p.has_variants && Array.isArray(p.variants) && p.variants.length) {
-      // front_image_url isn't exposed per-variant by /api/products; recover it
-      // from the matching colour entry so swatches and thumbs behave locally.
-      const frontByColor = new Map((p.colors || []).map((c) => [c.name, c.front_image_url || '']));
+      // The per-side images aren't exposed per-variant by /api/products; recover
+      // them from the matching colour entry so swatches and thumbs behave locally.
+      const sidesByColor = new Map((p.colors || []).map((c) => [c.name, c]));
+      const side = (color, key) => (sidesByColor.get(color) || {})[key] || '';
       store.setVariants(
         p.slug,
         p.variants.map((v) => ({
@@ -63,7 +64,8 @@ async function getCatalog(arg) {
           size: v.size,
           price_cents: v.price_cents,
           image_url: v.image_url,
-          front_image_url: frontByColor.get(v.color) || '',
+          front_image_url: side(v.color, 'front_image_url'),
+          back_image_url: side(v.color, 'back_image_url'),
         })),
         // Mirror the Printify product id too. Passing null here left the local copy
         // without it, which hides fulfilment bugs that only bite in production —

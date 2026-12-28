@@ -29,8 +29,7 @@
       { key: 'shop',   label: 'Everything',      href: '/shop.html',      sub: 'The whole farm stand' },
       { key: 'jams',   label: 'House Jams',      href: '/jams.html',      sub: 'Eight small-batch flavors' },
       { key: 'eggs',   label: 'Eggs & Chicks',   href: '/shop.html#eggs', sub: 'Farm pickup, reserve online' },
-      { key: 'nickel', label: "Nickel T's",      href: '/nickel-ts.html', sub: 'Tees, mugs & stickers' },
-      { key: 'drop',   label: 'The 2026 Drop',   href: '/drop.html',      sub: '20 new designs in the works' },
+      { key: 'merch',  label: 'Merch',           href: '/merch.html',     sub: "Madd Hatchery Originals & Nickel T's" },
     ] },
     { key: 'story', label: 'Our Story', menu: [
       { key: 'about', label: 'Meet Trish',       href: '/about.html',  sub: 'Woman-owned, hand-made' },
@@ -43,7 +42,10 @@
   function navItem(item) {
     const cur = (k) => (k === PAGE ? ' aria-current="page"' : '');
     if (item.menu) {
-      const open = item.menu.some((m) => m.key === PAGE);
+      // The group holding the current page starts expanded only in the stacked
+      // mobile menu. On desktop it is a floating dropdown, and starting it open
+      // dropped a menu over the page content on every load.
+      const open = item.menu.some((m) => m.key === PAGE) && window.matchMedia('(max-width: 960px)').matches;
       const links = item.menu
         .map((m) => `<a href="${m.href}"${cur(m.key)}>${m.label}${m.sub ? `<em>${m.sub}</em>` : ''}</a>`)
         .join('');
@@ -101,6 +103,15 @@
   document.addEventListener('click', (e) => {
     if (!e.target.closest('[data-group]')) header.querySelectorAll('[data-group].open').forEach((g) => g.classList.remove('open'));
   });
+  // A group left expanded in the stacked mobile menu must not survive a resize
+  // (or a tablet rotation) into a dropdown hanging open over the desktop page.
+  window.matchMedia('(max-width: 960px)').addEventListener('change', (e) => {
+    if (e.matches) return;
+    header.querySelectorAll('[data-group].open').forEach((g) => {
+      g.classList.remove('open');
+      g.querySelector('[data-group-toggle]').setAttribute('aria-expanded', 'false');
+    });
+  });
 
   /* ---------- footer ---------- */
   const footer = document.createElement('footer');
@@ -121,8 +132,8 @@
           <li><a href="/shop.html">Everything</a></li>
           <li><a href="/jams.html">House Jams</a></li>
           <li><a href="/shop.html#eggs">Eggs &amp; Chicks</a></li>
-          <li><a href="/nickel-ts.html">Nickel T's</a></li>
-          <li><a href="/drop.html">The 2026 Drop</a></li>
+          <li><a href="/merch.html">Merch</a></li>
+          <li><a href="/merch.html#nickel">Nickel T's</a></li>
         </ul>
       </div>
       <div>
