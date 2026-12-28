@@ -23,11 +23,11 @@ built-in **SQLite** catalog and **Stripe Checkout** for real payments.
 server.js              Express app: API, Stripe Checkout + webhook, admin
 db.js                  SQLite schema + seed catalog (run directly to (re)seed)
 public/                everything served statically
-  index shop jams merch tees farm art find-us
+  index shop jams merch p farm art find-us   (merch = the one merch page; p = product page)
   checkout-success / checkout-cancel
   assets/css/site.css  design system
   assets/js/site.js    shared chrome (header/nav/footer/cart drawer)
-  assets/js/commerce.js cart, shop grid, Stripe checkout
+  assets/js/commerce.js cart, the shared merch card, merch rack, product page, checkout
   assets/v3, assets/img  optimized imagery (jars, Trish, farm, merch, tees)
 scripts/start.sh       runtime launcher (loads secrets → node server.js)
 scripts/deploy-restart.sh  on-droplet: npm ci + restart + health check

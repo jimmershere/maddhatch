@@ -3,7 +3,7 @@
   "announcement": {
     "text": "Every tee $24.81 — free US shipping",
     "cta": "Shop the rack",
-    "href": "/nickel-ts.html",
+    "href": "/merch.html",
     "_note": "TRUE as of 2026-10-23. All Madd Hatchery / Nickel T's tees are $24.81 and apparel-only baskets ship free (server.js: APPAREL set -> shipCents 0). Jars and other shippable goods still pay SHIP_FLAT_CENTS, so do not broaden this claim to 'free shipping' generally."
   },
   "trust": [

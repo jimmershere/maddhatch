@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS subscribers (
 // products.printify_product_id (added post-hoc; guard for existing DBs)
 try { db.exec("ALTER TABLE products ADD COLUMN printify_product_id TEXT DEFAULT ''"); } catch (e) {}
 try { db.exec("ALTER TABLE product_variants ADD COLUMN front_image_url TEXT DEFAULT ''"); } catch (e) {}
+// Back-of-shirt mockup. image_url stays "the view a card shows first" (the hero);
+// front_image_url / back_image_url name the two sides explicitly so a tee whose
+// selling point is the back print can lead with it. See colourViews() in server.js.
+try { db.exec("ALTER TABLE product_variants ADD COLUMN back_image_url TEXT DEFAULT ''"); } catch (e) {}
 
 /* slug, name, category, description, price_cents, image_url, fulfillment, sort, qty
    NOTE: jams/eggs/chicks seed at qty 0 — they're being physically inventoried
@@ -133,6 +137,23 @@ for (const p of seedProducts) {
   if (!existing) upsertInventory.run(row.id, p[8]);
 }
 
+/* Designs taken off sale.
+   Merch rows exist only in this database — the storefront sync publishes them,
+   nothing here seeds them — so start-up is the one place a deploy can retire
+   one. Every slug below is switched off on each boot, and the publish API
+   refuses to bring it back (see /api/admin/product). To return a design to the
+   rack: delete its line here, deploy, publish it again.
+
+   2026-12-28 — four older house-line tees, pulled by the owner. */
+const RETIRED_SLUGS = new Set([
+  'all-jammed-up-tee',
+  'coffee-first-chickens-second-tee',
+  'farm-girl-fatale-tee',
+  'hatch-different-tee',
+]);
+const _retireAtBoot = db.prepare(`UPDATE products SET active=0, updated_at=CURRENT_TIMESTAMP WHERE slug=? AND active=1`);
+for (const slug of RETIRED_SLUGS) _retireAtBoot.run(slug);
+
 // printify_product_id is load-bearing for fulfilment: finalizeOrder() reads it off the
 // product row to build the Printify draft order. It was added to the table post-hoc by
 // the ALTER above but NOT added here, so every catalog query returned it as undefined
@@ -171,11 +192,12 @@ function publishProduct(p) {
 const _setPrintifyPid = db.prepare(`UPDATE products SET printify_product_id=? WHERE id=?`);
 const _delVariants = db.prepare(`DELETE FROM product_variants WHERE product_id=?`);
 const _insVariant = db.prepare(`INSERT INTO product_variants
-  (product_id, printify_variant_id, color, color_hex, size, price_cents, image_url, front_image_url, sort, active)
-  VALUES (@product_id, @pvid, @color, @hex, @size, @price, @image, @front, @sort, 1)`);
+  (product_id, printify_variant_id, color, color_hex, size, price_cents, image_url, front_image_url, back_image_url, sort, active)
+  VALUES (@product_id, @pvid, @color, @hex, @size, @price, @image, @front, @back, @sort, 1)`);
 const _listVariants = db.prepare(`SELECT * FROM product_variants WHERE product_id=? AND active=1 ORDER BY sort, id`);
 
-/* Replace a product's variants. variants: [{printify_variant_id,color,color_hex,size,price_cents,image_url}] */
+/* Replace a product's variants.
+   variants: [{printify_variant_id,color,color_hex,size,price_cents,image_url,front_image_url,back_image_url}] */
 function setVariants(slug, variants, printifyProductId) {
   const row = _idBySlug.get(slug);
   if (!row) return 0;
@@ -187,7 +209,7 @@ function setVariants(slug, variants, printifyProductId) {
       product_id: row.id, pvid: parseInt(v.printify_variant_id, 10) || null,
       color: v.color || '', hex: v.color_hex || '', size: v.size || '',
       price: Math.max(0, parseInt(v.price_cents, 10) || 0), image: v.image_url || '',
-      front: v.front_image_url || '', sort: n,
+      front: v.front_image_url || '', back: v.back_image_url || '', sort: n,
     });
     n++;
   }
@@ -197,6 +219,7 @@ function listVariants(productId) { return _listVariants.all(productId); }
 
 module.exports = {
   db,
+  isRetired: (slug) => RETIRED_SLUGS.has(slug),
   publishProduct,
   setVariants,
   listVariants,
